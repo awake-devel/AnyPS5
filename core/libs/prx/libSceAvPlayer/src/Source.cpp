@@ -7,6 +7,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <optional>
@@ -609,6 +610,11 @@ private:
             decoder.bufferSize = pitch * bufferHeight * 3 / 2;
             count = settings.videoBuffers;
             decoder.retained = settings.videoBuffers > 3 ? settings.videoBuffers - 3 : 0;
+            if (const char* hold = std::getenv("APS5_AVPLAYER_HOLD"); hold != nullptr && std::atoi(hold) > 0) {
+                const auto extra = static_cast<std::uint32_t>(std::atoi(hold));
+                decoder.retained = std::max<std::size_t>(decoder.retained, extra);
+                count += extra;
+            }
             texture = true;
             alignment = VideoBufferAlignment;
         } else {
@@ -901,8 +907,14 @@ private:
         condition.wait(lock, [&] { return stopping || !decoder.free.empty() || epoch < minEpoch; });
         if (stopping) return Acquire::Stopping;
         if (epoch < minEpoch) return Acquire::Stale;
-        buffer = decoder.free.back();
-        decoder.free.pop_back();
+        static const bool fifo = std::getenv("APS5_AVPLAYER_HOLD") != nullptr;
+        if (fifo) {
+            buffer = decoder.free.front();
+            decoder.free.erase(decoder.free.begin());
+        } else {
+            buffer = decoder.free.back();
+            decoder.free.pop_back();
+        }
         return Acquire::Buffer;
     }
 
