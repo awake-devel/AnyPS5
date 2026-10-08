@@ -993,6 +993,47 @@ void TestHandedOutFramesStayIntact() {
     Check(sceAvPlayerClose(player) == 0, "close failed");
 }
 
+void TestSyncModeNoneKeepsUpWithAudio() {
+    Events events;
+    AvPlayerInitData init = InitData(&events);
+    auto* player = sceAvPlayerInit(&init);
+    Check(player != nullptr, "init failed");
+    Check(sceAvPlayerSetAvSyncMode(player, 1) == 0, "sync mode rejected");
+    Check(sceAvPlayerAddSource(player, "/app0/avplayer.mp4") == 0, "add source failed");
+    Check(WaitFor([&] { return events.Seen(EventReady); }), "ready event missing");
+    Check(sceAvPlayerEnableStream(player, VideoStream) == 0, "enable video failed");
+    Check(sceAvPlayerEnableStream(player, EnglishAudioStream) == 0, "enable audio failed");
+    Check(sceAvPlayerStart(player) == 0, "start failed");
+    const auto start = std::chrono::steady_clock::now();
+    const auto elapsed = [&] { return std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count(); };
+    std::int64_t audioEnd = 0;
+    std::int64_t nextVideo = 0;
+    std::int64_t worstLag = 0;
+    int frames = 0;
+    while (elapsed() < 800) {
+        AvPlayerFrameInfo sound{};
+        if (elapsed() + 20 >= audioEnd && sceAvPlayerGetAudioData(player, &sound)) {
+            CheckEnglishAudio(sound);
+            const auto samples = sound.details.audio.size / (sound.details.audio.channel_count * 2u);
+            audioEnd = static_cast<std::int64_t>(sound.timestamp) + samples * 1000 / SampleRate;
+        }
+        if (elapsed() >= nextVideo) {
+            nextVideo = elapsed() + 66;
+            AvPlayerFrameInfoEx frame{};
+            if (sceAvPlayerGetVideoDataEx(player, &frame)) {
+                CheckVideoFrame(frame);
+                ++frames;
+                if (elapsed() >= 300) worstLag = std::max(worstLag, audioEnd - static_cast<std::int64_t>(frame.timestamp));
+            }
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    Check(frames >= 6, "too few video frames: " + std::to_string(frames));
+    Check(audioEnd >= 600, "audio did not play in real time: " + std::to_string(audioEnd));
+    Check(worstLag <= 150, "video fell " + std::to_string(worstLag) + " ms behind the audio");
+    Check(sceAvPlayerClose(player) == 0, "close failed");
+}
+
 }
 
 int main() {
@@ -1005,6 +1046,7 @@ int main() {
         TestOptionalVideoBuffersRespectMemoryLimit();
         TestFileReplacementAutoStart();
         TestHandedOutFramesStayIntact();
+        TestSyncModeNoneKeepsUpWithAudio();
         std::puts("AvPlayer tests passed");
         return 0;
     } catch (const std::exception& error) {
