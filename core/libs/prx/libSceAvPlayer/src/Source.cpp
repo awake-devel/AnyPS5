@@ -33,6 +33,7 @@ constexpr std::uint32_t AudioBufferAlignment = 0x10;
 constexpr std::uint32_t AudioChunkSamples = 1024;
 constexpr std::uint32_t AudioMaxChannels = 8;
 constexpr std::uint32_t VideoDecodeAheadFrames = 4;
+constexpr std::size_t VideoHeldFrames = 4;
 constexpr std::size_t VideoPacketLimit = 30;
 constexpr std::size_t AudioPacketLimit = 8;
 constexpr std::size_t AudioOnlyPacketLimit = 30;
@@ -201,7 +202,7 @@ struct Decoder {
     std::deque<PacketItem> packets;
     std::uint64_t queuedBytes = 0;
     std::deque<Frame> frames;
-    std::vector<std::uint8_t*> free;
+    std::deque<std::uint8_t*> free;
     std::vector<std::uint8_t*> allocated;
     std::optional<Frame> current;
     std::deque<std::uint8_t*> handedOut;
@@ -646,6 +647,7 @@ private:
             video.allocated.push_back(buffer);
             video.free.push_back(buffer);
         }
+        video.retained = std::max(video.retained, VideoHeldFrames);
     }
 
     void releaseDecoders() {
@@ -901,8 +903,8 @@ private:
         condition.wait(lock, [&] { return stopping || !decoder.free.empty() || epoch < minEpoch; });
         if (stopping) return Acquire::Stopping;
         if (epoch < minEpoch) return Acquire::Stale;
-        buffer = decoder.free.back();
-        decoder.free.pop_back();
+        buffer = decoder.free.front();
+        decoder.free.pop_front();
         return Acquire::Buffer;
     }
 
